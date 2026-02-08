@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Move, Trash2, RotateCw, Copy, Download, Ruler } from 'lucide-react';
+import { Move, Trash2, RotateCw, Copy, Download, Upload, Image as ImageIcon, Ruler, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
 import planImage from './1214_G_32-33_plan.png.webp';
 
 const ScaledFloorPlanEditor = () => {
@@ -7,23 +7,80 @@ const ScaledFloorPlanEditor = () => {
     const [selectedObject, setSelectedObject] = useState(null);
     const [isDragging, setIsDragging] = useState(false);
     const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
-    const [planDimensions, setPlanDimensions] = useState({ width: 1700, height: 1173 }); // fallback until image loads
-    const [planWidthFt, setPlanWidthFt] = useState(30); // real-world width of visible plan in feet (one unit ~25–35 ft)
+    const [planImageSrc, setPlanImageSrc] = useState(null); // null = blank canvas; string = default or uploaded image URL
+    const [planDimensions, setPlanDimensions] = useState({ width: 1200, height: 800 }); // blank default; updated when image loads
+    const [planWidthFt, setPlanWidthFt] = useState(30); // real-world width of plan in feet — set this to determine scale
     const [scaleMultiplier, setScaleMultiplier] = useState(1); // 1 = exact; >1 = bigger objects to match plan
+    const [pan, setPan] = useState({ x: 0, y: 0 });
+    const [zoom, setZoom] = useState(1);
+    const [isPanning, setIsPanning] = useState(false);
+    const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
+    const zoomRef = useRef(zoom);
     const canvasRef = useRef(null);
+    const viewportRef = useRef(null);
+    const fileInputRef = useRef(null);
+    const imageInputRef = useRef(null);
+    zoomRef.current = zoom;
 
     // Pixels per foot: from plan calibration, then multiplied so objects match drawn scale (e.g. bed vs tub)
     const scale = planDimensions.width > 0 && planWidthFt > 0
         ? (planDimensions.width / planWidthFt) * scaleMultiplier
         : 20;
 
-    // Load image to get actual dimensions so canvas = 1:1 with plan (no stretch)
-    useEffect(() => {
+    const loadDefaultPlan = () => {
         const img = new Image();
-        img.src = planImage;
         img.onload = () => {
             setPlanDimensions({ width: img.naturalWidth, height: img.naturalHeight });
+            setPlanImageSrc(planImage);
         };
+        img.onerror = () => alert('Could not load default plan.');
+        img.src = planImage;
+    };
+
+    const handleUploadPlanImage = (e) => {
+        const file = e?.target?.files?.[0];
+        if (!file || !file.type.startsWith('image/')) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            const dataUrl = ev.target?.result;
+            if (!dataUrl) return;
+            const img = new Image();
+            img.onload = () => {
+                setPlanDimensions({ width: img.naturalWidth, height: img.naturalHeight });
+                setPlanImageSrc(dataUrl);
+            };
+            img.onerror = () => alert('Could not load image.');
+            img.src = dataUrl;
+        };
+        reader.readAsDataURL(file);
+        e.target.value = '';
+    };
+
+    const clearPlanImage = () => {
+        setPlanImageSrc(null);
+        setPlanDimensions({ width: 1200, height: 800 });
+    };
+
+    // Non-passive wheel so we can preventDefault and zoom instead of scroll (use ref for current zoom)
+    useEffect(() => {
+        const el = viewportRef.current;
+        if (!el) return;
+        const onWheel = (e) => {
+            e.preventDefault();
+            const r = el.getBoundingClientRect();
+            const cursorX = e.clientX - r.left;
+            const cursorY = e.clientY - r.top;
+            const currentZoom = zoomRef.current;
+            const delta = e.deltaY > 0 ? 0.9 : 1.1;
+            const newZoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, currentZoom * delta));
+            setPan(p => ({
+                x: cursorX - (cursorX - p.x) * (newZoom / currentZoom),
+                y: cursorY - (cursorY - p.y) * (newZoom / currentZoom),
+            }));
+            setZoom(newZoom);
+        };
+        el.addEventListener('wheel', onWheel, { passive: false });
+        return () => el.removeEventListener('wheel', onWheel);
     }, []);
 
 
@@ -75,6 +132,41 @@ const ScaledFloorPlanEditor = () => {
         heightPx: obj.heightFt * scale,
     });
 
+    // Convert screen position to content (plan) coordinates (for object drag with pan/zoom)
+    const screenToContent = (clientX, clientY) => {
+        if (!viewportRef.current) return { x: 0, y: 0 };
+        const r = viewportRef.current.getBoundingClientRect();
+        return {
+            x: (clientX - r.left - pan.x) / zoom,
+            y: (clientY - r.top - pan.y) / zoom,
+        };
+    };
+
+    const ZOOM_MIN = 0.25;
+    const ZOOM_MAX = 3;
+
+    const handleZoom = (delta, centerX, centerY) => {
+        if (!viewportRef.current) return;
+        const r = viewportRef.current.getBoundingClientRect();
+        const cursorX = centerX - r.left;
+        const cursorY = centerY - r.top;
+        const newZoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom * delta));
+        // Keep point under cursor fixed
+        setPan(p => ({
+            x: cursorX - (cursorX - p.x) * (newZoom / zoom),
+            y: cursorY - (cursorY - p.y) * (newZoom / zoom),
+        }));
+        setZoom(newZoom);
+    };
+
+    const handleResetView = () => {
+        setPan({ x: 0, y: 0 });
+        setZoom(1);
+    };
+
+    const handleZoomIn = () => setZoom(z => Math.min(ZOOM_MAX, z * 1.25));
+    const handleZoomOut = () => setZoom(z => Math.max(ZOOM_MIN, z / 1.25));
+
     const addObject = (type) => {
         const wPx = type.widthFt * scale;
         const hPx = type.heightFt * scale;
@@ -90,13 +182,17 @@ const ScaledFloorPlanEditor = () => {
         setObjects([...objects, newObject]);
     };
 
+    const handleCanvasBackgroundMouseDown = (e) => {
+        if (e.target !== canvasRef.current) return; // only pan when clicking the plan background
+        e.preventDefault();
+        setIsPanning(true);
+        panStartRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
+    };
+
     const handleMouseDown = (e, obj) => {
         if (e.target.closest('.controls')) return;
 
-        const rect = canvasRef.current.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
-
+        const { x, y } = screenToContent(e.clientX, e.clientY);
         setSelectedObject(obj.id);
         setIsDragging(true);
         setDragOffset({
@@ -106,12 +202,16 @@ const ScaledFloorPlanEditor = () => {
     };
 
     const handleMouseMove = (e) => {
+        if (isPanning) {
+            setPan({
+                x: panStartRef.current.panX + (e.clientX - panStartRef.current.x),
+                y: panStartRef.current.panY + (e.clientY - panStartRef.current.y),
+            });
+            return;
+        }
         if (!isDragging || selectedObject === null) return;
 
-        const rect = canvasRef.current.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
-
+        const { x, y } = screenToContent(e.clientX, e.clientY);
         setObjects(objects.map(obj =>
             obj.id === selectedObject
                 ? { ...obj, x: x - dragOffset.x, y: y - dragOffset.y }
@@ -121,6 +221,7 @@ const ScaledFloorPlanEditor = () => {
 
     const handleMouseUp = () => {
         setIsDragging(false);
+        setIsPanning(false);
     };
 
     const rotateObject = (id) => {
@@ -153,6 +254,83 @@ const ScaledFloorPlanEditor = () => {
         a.href = url;
         a.download = 'floor-plan.json';
         a.click();
+        URL.revokeObjectURL(url);
+    };
+
+    const importPlan = (e) => {
+        const file = e?.target?.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+            try {
+                const data = JSON.parse(ev.target?.result || '[]');
+                const list = Array.isArray(data) ? data : [];
+                const valid = list.filter(o =>
+                    typeof o.id !== 'undefined' && typeof o.x === 'number' && typeof o.y === 'number' &&
+                    typeof o.widthFt === 'number' && typeof o.heightFt === 'number' && typeof o.name === 'string'
+                ).map(o => ({
+                    ...o,
+                    id: typeof o.id === 'number' ? o.id : Date.now() + Math.random(),
+                    rotation: typeof o.rotation === 'number' ? o.rotation % 360 : 0,
+                    opacity: typeof o.opacity === 'number' ? o.opacity : 0.85,
+                }));
+                setObjects(valid);
+                setSelectedObject(null);
+            } catch (err) {
+                console.error('Invalid plan file', err);
+                alert('Could not load plan. Please use a valid floor-plan.json file.');
+            }
+        };
+        reader.readAsText(file);
+        e.target.value = '';
+    };
+
+    const exportImage = () => {
+        const w = planDimensions.width;
+        const h = planDimensions.height;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        const drawFurniture = () => {
+            objects.forEach((obj) => {
+                const widthPx = obj.widthFt * scale;
+                const heightPx = obj.heightFt * scale;
+                ctx.save();
+                ctx.translate(obj.x + widthPx / 2, obj.y + heightPx / 2);
+                ctx.rotate((obj.rotation * Math.PI) / 180);
+                ctx.fillStyle = obj.color || '#888';
+                ctx.globalAlpha = obj.opacity ?? 0.85;
+                ctx.fillRect(-widthPx / 2, -heightPx / 2, widthPx, heightPx);
+                ctx.strokeStyle = '#666';
+                ctx.lineWidth = 1;
+                ctx.strokeRect(-widthPx / 2, -heightPx / 2, widthPx, heightPx);
+                ctx.restore();
+            });
+            canvas.toBlob((blob) => {
+                if (!blob) return;
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = 'floor-plan.png';
+                a.click();
+                URL.revokeObjectURL(url);
+            }, 'image/png');
+        };
+        if (planImageSrc) {
+            const img = new Image();
+            img.onload = () => {
+                ctx.drawImage(img, 0, 0, w, h);
+                drawFurniture();
+            };
+            img.onerror = () => alert('Could not export image.');
+            img.src = planImageSrc;
+        } else {
+            ctx.fillStyle = '#f5f5f5';
+            ctx.fillRect(0, 0, w, h);
+            drawFurniture();
+        }
     };
 
     const filteredFurniture = selectedCategory === 'All'
@@ -195,19 +373,94 @@ const ScaledFloorPlanEditor = () => {
                     <span className="text-sm text-gray-600">
                         {scale.toFixed(0)} px/ft
                     </span>
+                    <div className="flex items-center gap-1 border-l pl-4 ml-2">
+                        <span className="text-sm font-medium mr-1">View:</span>
+                        <button type="button" onClick={handleZoomIn} className="p-1.5 border rounded hover:bg-gray-100" title="Zoom in">
+                            <ZoomIn size={18} />
+                        </button>
+                        <button type="button" onClick={handleZoomOut} className="p-1.5 border rounded hover:bg-gray-100" title="Zoom out">
+                            <ZoomOut size={18} />
+                        </button>
+                        <button type="button" onClick={handleResetView} className="p-1.5 border rounded hover:bg-gray-100" title="Reset pan and zoom">
+                            <Maximize2 size={18} />
+                        </button>
+                        <span className="text-sm text-gray-500 ml-1">{Math.round(zoom * 100)}%</span>
+                    </div>
                 </div>
-                <button
-                    onClick={exportPlan}
-                    className="ml-auto px-4 py-2 bg-green-500 text-white rounded hover:bg-green-600 transition flex items-center gap-2"
-                >
-                    <Download size={16} />
-                    Export Plan
-                </button>
+                <div className="ml-auto flex items-center gap-2">
+                    <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        className="hidden"
+                        onChange={importPlan}
+                    />
+                    <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded hover:bg-gray-50 transition flex items-center gap-2"
+                    >
+                        <Upload size={16} />
+                        Import Plan
+                    </button>
+                    <button
+                        onClick={exportPlan}
+                        className="px-4 py-2 bg-green-500 text-white rounded hover:bg-green-600 transition flex items-center gap-2"
+                    >
+                        <Download size={16} />
+                        Export Plan
+                    </button>
+                    <button
+                        onClick={exportImage}
+                        className="px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600 transition flex items-center gap-2"
+                    >
+                        <ImageIcon size={16} />
+                        Export Image
+                    </button>
+                </div>
             </div>
 
             <div className="flex flex-1 overflow-hidden">
                 {/* Sidebar */}
                 <div className="w-64 bg-white shadow-lg p-4 overflow-y-auto">
+                    <h2 className="text-xl font-bold mb-2">Floor plan</h2>
+                    <div className="mb-4 space-y-2">
+                        <input
+                            ref={imageInputRef}
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={handleUploadPlanImage}
+                        />
+                        <button
+                            type="button"
+                            onClick={loadDefaultPlan}
+                            className="w-full px-3 py-2 bg-gray-100 border border-gray-300 rounded text-sm hover:bg-gray-200 transition"
+                        >
+                            Use default plan
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => imageInputRef.current?.click()}
+                            className="w-full px-3 py-2 bg-gray-100 border border-gray-300 rounded text-sm hover:bg-gray-200 transition flex items-center justify-center gap-2"
+                        >
+                            <Upload size={14} />
+                            Upload your plan
+                        </button>
+                        {planImageSrc && (
+                            <button
+                                type="button"
+                                onClick={clearPlanImage}
+                                className="w-full px-3 py-2 text-red-600 border border-red-300 rounded text-sm hover:bg-red-50 transition"
+                            >
+                                Clear plan image
+                            </button>
+                        )}
+                        <p className="text-xs text-gray-500 mt-1">
+                            Set &quot;Plan width (ft)&quot; above to match your plan so furniture scales correctly.
+                        </p>
+                    </div>
+
                     <h2 className="text-xl font-bold mb-4">Furniture</h2>
 
                     {/* Category Filter */}
@@ -256,23 +509,34 @@ const ScaledFloorPlanEditor = () => {
                     )}
                 </div>
 
-                {/* Canvas */}
-                <div className="flex-1 p-4 overflow-auto bg-gray-50">
-                    <div className="bg-white rounded-lg shadow-lg inline-block">
+                {/* Canvas viewport: pan and zoom; floor plan is fixed inside, you move around it */}
+                <div
+                    ref={viewportRef}
+                    className="flex-1 min-h-0 overflow-hidden bg-gray-50 flex items-center justify-center"
+                    style={{ cursor: isPanning ? 'grabbing' : 'grab' }}
+                    onMouseMove={handleMouseMove}
+                    onMouseUp={handleMouseUp}
+                    onMouseLeave={handleMouseUp}
+                >
+                    <div
+                        className="flex-shrink-0 origin-top-left"
+                        style={{
+                            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                        }}
+                    >
                         <div
                             ref={canvasRef}
                             className="relative flex-shrink-0"
                             style={{
                                 width: planDimensions.width,
                                 height: planDimensions.height,
-                                backgroundImage: `url(${planImage})`,
+                                backgroundColor: planImageSrc ? undefined : '#e8e8e8',
+                                backgroundImage: planImageSrc ? `url(${planImageSrc})` : 'none',
                                 backgroundSize: '100% 100%',
                                 backgroundRepeat: 'no-repeat',
                                 backgroundPosition: '0 0',
                             }}
-                            onMouseMove={handleMouseMove}
-                            onMouseUp={handleMouseUp}
-                            onMouseLeave={handleMouseUp}
+                            onMouseDown={handleCanvasBackgroundMouseDown}
                         >
                             {objects.map((obj) => {
                                 const { widthPx, heightPx } = getPixelSize(obj);
